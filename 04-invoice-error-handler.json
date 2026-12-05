@@ -1,0 +1,63 @@
+{
+  "name": "Invoice error handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "76827ed4-505e-4121-9082-7c08358a2a15",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "sendTo": "you@example.com",
+        "subject": "=Workflow failed: {{ $json.workflow.name }}",
+        "message": "=<p>A workflow run failed.</p> <p> Workflow: {{ $json.workflow.name }}<br> Failed node: {{ $json.execution.lastNodeExecuted }}<br> Error: {{ $json.execution.error.message }}<br> Execution ID: {{ $json.execution.id }} </p> <p><a href=\"{{ $json.execution.url }}\">Open the failed run</a></p> <p>Invoices processed before the failure are already logged. Re-running is safe, because the duplicate check flags anything already logged.</p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "c95d5bb7-a4bf-4484-b686-43a8cb24d462",
+      "name": "Send error alert",
+      "webhookId": "6c987166-8ca9-463d-95e1-46d43abb3c37",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Send error alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "tags": []
+}

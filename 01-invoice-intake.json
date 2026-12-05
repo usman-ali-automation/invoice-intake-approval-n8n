@@ -1,0 +1,1137 @@
+{
+  "name": "Invoice intake - 1 ingest",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "labelIds": [
+            "YOUR_INVOICES_LABEL_ID"
+          ]
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        80
+      ],
+      "id": "fe2e38ff-6a05-4cd0-a01a-685fdc0a3619",
+      "name": "Gmail Trigger",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "name": "={{ $json.file_name }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "YOUR_INBOX_FOLDER_ID",
+          "mode": "list",
+          "cachedResultName": "Inbox",
+          "cachedResultUrl": "https://drive.google.com/drive/folders/YOUR_INBOX_FOLDER_ID"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1344,
+        -112
+      ],
+      "id": "83423b03-838e-4a27-9f81-9d8e980f49ac",
+      "name": "Upload file",
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "document",
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-2.5-flash",
+          "mode": "list",
+          "cachedResultName": "Gemini 2.5 Flash"
+        },
+        "text": "You are an invoice data extraction system. Read the attached invoice and return ONLY a JSON object, with no markdown and no explanation.\n\nFields:\n{\n  \"vendor_name\": string or null,\n  \"vendor_email\": string or null,\n  \"invoice_number\": string or null,\n  \"invoice_date\": \"YYYY-MM-DD\" or null,\n  \"due_date\": \"YYYY-MM-DD\" or null,\n  \"currency\": 3-letter code or null,\n  \"subtotal\": number or null,\n  \"tax\": number or null,\n  \"total\": number or null,\n  \"po_number\": string or null,\n  \"line_items\": [{\"description\": string, \"quantity\": number, \"unit_price\": number, \"amount\": number}],\n  \"confidence\": number between 0 and 1,\n  \"notes\": string\n}\n\nRules:\n- If a field is missing or unreadable, use null. Never guess or calculate a missing value.\n- Numbers must have no currency symbols or thousands separators.\n- confidence reflects how sure you are that all fields are correct.\n- If the document is not an invoice, return all fields as null, confidence 0, and explain in notes.\n- The output must be strictly valid JSON: every { has a matching }, every [ has a matching ].\n- Write each line item on a single line.\n",
+        "inputType": "binary",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        448,
+        80
+      ],
+      "id": "a240cd3a-9c69-4844-8545-bf49a4da7e73",
+      "name": "Analyze document",
+      "retryOnFail": true,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Gemini (PaLM) API account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const allowed = ['application/pdf', 'image/png', 'image/jpeg'];\nconst out = [];\n\nfor (const item of $input.all()) {\n  const binary = item.binary || {};\n  for (const key of Object.keys(binary)) {\n    const file = binary[key];\n    if (allowed.includes(file.mimeType)) {\n      out.push({\n        json: {\n          messageId: item.json.id,\n          from: item.json.from?.text || '',\n          subject: item.json.subject || '',\n          receivedAt: item.json.date || new Date().toISOString(),\n          fileName: file.fileName || `invoice_${Date.now()}`,\n        },\n        binary: { data: file },\n      });\n    }\n  }\n}\n\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        80
+      ],
+      "id": "a51e4cb3-3aef-490d-8a44-251200d07d09",
+      "name": "Split Attachments"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const raw =\n  $json.content?.parts?.[0]?.text ??\n  $json.candidates?.[0]?.content?.parts?.[0]?.text ??\n  '';\n\n// Strip markdown fences and anything outside the outermost braces\nconst stripped = raw.replace(/```json|```/gi, '').trim();\nconst start = stripped.indexOf('{');\nconst end = stripped.lastIndexOf('}');\nconst cleaned = start >= 0 && end > start ? stripped.slice(start, end + 1) : stripped;\n\nlet data = {};\nlet parseOk = true;\nlet parseWarning = null;\n\ntry {\n  data = JSON.parse(cleaned);\n} catch (e) {\n  // Malformed JSON: recover the top-level fields and skip the line items\n  const str = (k) => {\n    const m = cleaned.match(new RegExp('\"' + k + '\"\\\\s*:\\\\s*(null|\"((?:[^\"\\\\\\\\]|\\\\\\\\.)*)\")'));\n    return m && m[1] !== 'null' ? m[2] : null;\n  };\n  const num = (k) => {\n    const m = cleaned.match(new RegExp('\"' + k + '\"\\\\s*:\\\\s*(-?[0-9.]+)'));\n    return m ? Number(m[1]) : null;\n  };\n  data = {\n    vendor_name: str('vendor_name'),\n    vendor_email: str('vendor_email'),\n    invoice_number: str('invoice_number'),\n    invoice_date: str('invoice_date'),\n    due_date: str('due_date'),\n    currency: str('currency'),\n    po_number: str('po_number'),\n    subtotal: num('subtotal'),\n    tax: num('tax'),\n    total: num('total'),\n    confidence: num('confidence'),\n    notes: str('notes'),\n    line_items: [],\n  };\n  if (data.vendor_name && data.invoice_number && data.total !== null) {\n    parseWarning = 'AI output was malformed JSON: header fields recovered, line items skipped';\n  } else {\n    parseOk = false;\n  }\n}\n\nconst toNum = (v) => {\n  if (v === null || v === undefined || v === '') return null;\n  const n = Number(String(v).replace(/[^0-9.\\-]/g, ''));\n  return Number.isFinite(n) ? n : null;\n};\nconst clean = (v) => (typeof v === 'string' && v.trim() !== '' ? v.trim() : null);\n\nconst vendor = clean(data.vendor_name);\nconst invoiceNo = clean(data.invoice_number);\nconst total = toNum(data.total);\n\n// Info from the original email, carried over from the Split Attachments node\nconst meta = $('Split Attachments').item.json;\n\nreturn {\n  json: {\n    parse_ok: parseOk,\n    parse_warning: parseWarning,\n    vendor_name: vendor,\n    vendor_email: clean(data.vendor_email),\n    invoice_number: invoiceNo,\n    invoice_date: clean(data.invoice_date),\n    due_date: clean(data.due_date),\n    currency: clean(data.currency),\n    subtotal: toNum(data.subtotal),\n    tax: toNum(data.tax),\n    total: total,\n    po_number: clean(data.po_number),\n    line_items: Array.isArray(data.line_items) ? data.line_items : [],\n    confidence: toNum(data.confidence) ?? 0,\n    notes: clean(data.notes),\n    is_invoice: Boolean(vendor && invoiceNo && total !== null),\n    dedupe_key:\n      vendor && invoiceNo && total !== null\n        ? `${vendor.toLowerCase()}|${invoiceNo.toLowerCase()}|${total.toFixed(2)}`\n        : null,\n    message_id: meta.messageId,\n    from: meta.from,\n    subject: meta.subject,\n    received_at: meta.receivedAt,\n    file_name: meta.fileName,\n  },\n  binary: { data: $('Split Attachments').item.binary.data },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        80
+      ],
+      "id": "86a79594-4115-49bf-9b44-9f931da63fe4",
+      "name": "Parse Invoice"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const inv = $json;\nconst reasons = [];\nconst TOL = 0.02;\nconst CONF_MIN = 0.8;\nconst r2 = (n) => Math.round(n * 100) / 100;\n\nif (!inv.parse_ok) {\n  reasons.push('Could not read the AI output');\n}\n\nconst notInvoice = inv.parse_ok && !inv.vendor_name && !inv.invoice_number && inv.total === null;\nif (notInvoice) {\n  reasons.push('Document does not look like an invoice');\n} else {\n  // 1. Required fields\n  const required = ['vendor_name','invoice_number','invoice_date','due_date','currency','total'];\n  const missing = required.filter(f => inv[f] === null || inv[f] === undefined || inv[f] === '');\n  if (missing.length) reasons.push(`Missing field(s): ${missing.join(', ')}`);\n\n  // 2. Math: subtotal + tax = total\n  if (inv.subtotal !== null && inv.total !== null) {\n    const expected = r2((inv.subtotal || 0) + (inv.tax || 0));\n    if (Math.abs(expected - inv.total) > TOL) {\n      reasons.push(`Totals don't add up: subtotal ${inv.subtotal} + tax ${inv.tax ?? 0} = ${expected}, but invoice total is ${inv.total}`);\n    }\n  }\n\n  // 3. Line items add up to the subtotal\n  if (Array.isArray(inv.line_items) && inv.line_items.length && inv.subtotal !== null) {\n    const sum = r2(inv.line_items.reduce((s, l) => s + (Number(l.amount) || 0), 0));\n    if (Math.abs(sum - inv.subtotal) > TOL) {\n      reasons.push(`Line items add up to ${sum}, but subtotal is ${inv.subtotal}`);\n    }\n  }\n\n  // 4. Date sanity\n  const inD = inv.invoice_date ? new Date(inv.invoice_date) : null;\n  const dueD = inv.due_date ? new Date(inv.due_date) : null;\n  if (inD && isNaN(inD)) reasons.push(`Invoice date unreadable: ${inv.invoice_date}`);\n  if (dueD && isNaN(dueD)) reasons.push(`Due date unreadable: ${inv.due_date}`);\n  if (inD && !isNaN(inD) && inD > new Date(Date.now() + 86400000)) reasons.push('Invoice date is in the future');\n  if (inD && dueD && !isNaN(inD) && !isNaN(dueD) && dueD < inD) reasons.push('Due date is before invoice date');\n\n  // 5. Low confidence\n  if (typeof inv.confidence === 'number' && inv.confidence < CONF_MIN) {\n    reasons.push(`Low AI confidence (${inv.confidence})`);\n  }\n}\n\nreturn {\n  json: {\n    ...inv,\n    check_status: reasons.length ? 'EXCEPTION' : 'PASS',\n    check_reasons: reasons,\n  },\n  binary: $input.item.binary,\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        80
+      ],
+      "id": "0fb8f4b7-9578-4a23-9e20-3037adb9265c",
+      "name": "Validate Checks"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1120,
+        80
+      ],
+      "id": "5af99dff-b7c1-4fea-9351-54168871e4c7",
+      "name": "Loop Over Items"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Invoice Tracker",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 617246128,
+          "mode": "list",
+          "cachedResultName": "Vendors",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit#gid=617246128"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1792,
+        -112
+      ],
+      "id": "5ce3626b-3f47-4c19-97fa-f934abc10ba3",
+      "name": "Get Vendors",
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Invoice Tracker",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Invioces",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit#gid=0"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2016,
+        -112
+      ],
+      "id": "b6a36e60-546f-40df-88b8-2b50517f6388",
+      "name": "Get Invoices",
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inv = $('Build Record').first().json;\nconst vendors = $('Get Vendors').all().map(i => i.json).filter(v => v.vendor_name);\nconst existing = $('Get Invoices').all().map(i => i.json).filter(r => r.dedupe_key);\n\nconst norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n\n// Vendor lookup: matches the vendor name or any alias, ignoring case and punctuation\nlet vendorRow = null;\nif (inv.vendor_name) {\n  const target = norm(inv.vendor_name);\n  vendorRow = vendors.find((v) => {\n    const names = [v.vendor_name, ...String(v.aliases || '').split(',')].map(norm).filter(Boolean);\n    return names.includes(target);\n  }) || null;\n}\n\n// Duplicate check: same vendor + invoice number + total already logged\nconst dupRow = inv.dedupe_key ? existing.find((r) => r.dedupe_key === inv.dedupe_key) : null;\n\nconst reasons = [...(inv.check_reasons || [])];\nif (inv.vendor_name && !vendorRow) reasons.push(`Unknown vendor: ${inv.vendor_name}`);\nif (dupRow) reasons.push(`Duplicate of an invoice already logged (${dupRow.id || 'earlier row'})`);\n\nlet final_status = 'PASS';\nif (dupRow) final_status = 'DUPLICATE';\nelse if (reasons.length) final_status = 'EXCEPTION';\n\nreturn [{\n  json: {\n    ...inv,\n    vendor_known: Boolean(vendorRow),\n    approver: vendorRow ? vendorRow.default_approver : null,\n    is_duplicate: Boolean(dupRow),\n    final_status,\n    final_reasons: reasons,\n    record_id: `INV-${Date.now()}`,\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        -112
+      ],
+      "id": "0a20e0b2-0c8a-4435-b1ba-96c3c59548d8",
+      "name": "Decide"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const inv = $('Loop Over Items').first().json;\n\nreturn {\n  json: {\n    ...inv,\n    drive_file_id: $json.id,\n    drive_link: `https://drive.google.com/file/d/${$json.id}/view`,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        -112
+      ],
+      "id": "082d876e-a659-4cae-a47e-e2db20a03811",
+      "name": "Build Record"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.final_status }}",
+                    "rightValue": "PASS",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "dd75224b-54b0-41f8-8f8c-f1fc90cfe88b"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "PASS"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "97054ed7-e2ff-442c-a6c1-3d9f1182354d",
+                    "leftValue": "={{ $json.final_status }}",
+                    "rightValue": "EXCEPTION",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Exception"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "759777d5-b99b-44fd-be82-3effa9272b95",
+                    "leftValue": "={{ $json.final_status }}",
+                    "rightValue": "DUPLICATE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DUPLICATE"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        2464,
+        -144
+      ],
+      "id": "66ff8de1-4c77-47c4-b875-e6423574df63",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Invoice Tracker",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Invoices",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.record_id }}",
+            "received_at": "={{ $json.received_at }}",
+            "vendor": "={{ $json.vendor_name }}",
+            "invoice_no": "={{ $json.invoice_number }}",
+            "invoice_date": "={{ $json.invoice_date }}",
+            "due_date": "={{ $json.due_date }}",
+            "currency": "={{ $json.currency }}",
+            "subtotal": "={{ $json.subtotal }}",
+            "tax": "={{ $json.tax }}",
+            "total": "={{ $json.total }}",
+            "confidence": "={{ $json.confidence }}",
+            "dedupe_key": "={{ $json.dedupe_key }}",
+            "status": "Pending approval",
+            "approver": "={{ $json.approver }}",
+            "drive_link": "={{ $json.drive_link }}",
+            "email_message_id": "={{ $json.message_id }}"
+          },
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "received_at",
+              "displayName": "received_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "vendor",
+              "displayName": "vendor",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "invoice_no",
+              "displayName": "invoice_no",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "invoice_date",
+              "displayName": "invoice_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "due_date",
+              "displayName": "due_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "currency",
+              "displayName": "currency",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "subtotal",
+              "displayName": "subtotal",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "tax",
+              "displayName": "tax",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "total",
+              "displayName": "total",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "confidence",
+              "displayName": "confidence",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "dedupe_key",
+              "displayName": "dedupe_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "approver",
+              "displayName": "approver",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "approved_at",
+              "displayName": "approved_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "drive_link",
+              "displayName": "drive_link",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "email_message_id",
+              "displayName": "email_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2912,
+        -208
+      ],
+      "id": "6c548eec-2e60-4e2e-8380-4f1db4cc4acf",
+      "name": "Log Invoice",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Invoice Tracker",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 2136451524,
+          "mode": "list",
+          "cachedResultName": "Exceptions",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit#gid=2136451524"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $now.toISO() }}",
+            "invoice_ref": "={{ $json.invoice_number || $json.file_name }}",
+            "reason": "={{ $json.final_reasons.join('; ') }}",
+            "drive_link": "={{ $json.drive_link }}",
+            "resolved": "N"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "invoice_ref",
+              "displayName": "invoice_ref",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "drive_link",
+              "displayName": "drive_link",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resolved",
+              "displayName": "resolved",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2688,
+        -16
+      ],
+      "id": "c4a8dc80-eb00-4411-a484-259f7668cbbe",
+      "name": "Log Exception",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SHEET_ID",
+          "mode": "list",
+          "cachedResultName": "Invoice Tracker",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 97968829,
+          "mode": "list",
+          "cachedResultName": "Audit_log",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit#gid=97968829"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $now.toISO() }}",
+            "invoice_id": "={{ $('Decide').first().json.record_id }}",
+            "event": "={{ $('Decide').first().json.final_status }}",
+            "actor": "system"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "invoice_id",
+              "displayName": "invoice_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "event",
+              "displayName": "event",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "actor",
+              "displayName": "actor",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3360,
+        -16
+      ],
+      "id": "f833660f-6628-49ff-8e1f-de16118098ac",
+      "name": "Log Audit",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Decide').first().json.approver }}",
+        "subject": "=Invoice approval needed: {{ $('Decide').first().json.vendor_name }} {{ $('Decide').first().json.invoice_number }}",
+        "message": "=<p>An invoice is waiting for your approval.</p> <p> Vendor: {{ $('Decide').first().json.vendor_name }}<br> Invoice: {{ $('Decide').first().json.invoice_number }}<br> Amount: {{ $('Decide').first().json.currency }} {{ $('Decide').first().json.total }}<br> Due: {{ $('Decide').first().json.due_date }}<br> <a href=\"{{ $('Decide').first().json.drive_link }}\">View invoice PDF</a> </p> <p> <a href=\"http://localhost:5678/webhook/invoice-decision?id={{ $('Decide').first().json.record_id }}&action=approve\">Approve</a> &nbsp;|&nbsp; <a href=\"http://localhost:5678/webhook/invoice-decision?id={{ $('Decide').first().json.record_id }}&action=reject\">Reject</a> </p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        3136,
+        -208
+      ],
+      "id": "b4d08a54-0d6e-409e-8d51-f16392ceb8d0",
+      "name": "Request approval",
+      "webhookId": "d356a66f-24ee-41cf-bcd4-4a17c9cf863f",
+      "retryOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "you@example.com",
+        "subject": "=Invoice needs review: {{ $('Decide').first().json.vendor_name || $('Decide').first().json.file_name }}",
+        "message": "=<p>An invoice was flagged and was not sent for approval.</p> <p> File: {{ $('Decide').first().json.file_name }}<br> Vendor: {{ $('Decide').first().json.vendor_name || 'not found' }}<br> Invoice: {{ $('Decide').first().json.invoice_number || 'not found' }}<br> Status: {{ $('Decide').first().json.final_status }}<br> Reason: {{ $('Decide').first().json.final_reasons.join('; ') }} </p> <p><a href=\"{{ $('Decide').first().json.drive_link }}\">View invoice PDF</a></p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        3136,
+        -16
+      ],
+      "id": "faa8ba39-bfc8-4439-a1a8-0f53b08b1364",
+      "name": "Alert Exception",
+      "webhookId": "13d7abd3-04c4-46b1-bb60-a690a509ebdf",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "move",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $('Decide').first().json.drive_file_id }}",
+          "mode": "id"
+        },
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "My Drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "YOUR_NEED_REVIEWS_FOLDER_ID",
+          "mode": "id"
+        }
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2912,
+        -16
+      ],
+      "id": "50f3d6e8-5a8d-422b-a8d6-9b048d268544",
+      "name": "Move to reviews",
+      "retryOnFail": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json);\nconst count = (e) => rows.filter(r => r.event === e).length;\n\nconst total = rows.length;\nconst pass = count('PASS');\nconst exc = count('EXCEPTION');\nconst dup = count('DUPLICATE');\n\nconst html = `\n<h3>Invoice batch summary</h3>\n<p>Invoices processed: <b>${total}</b></p>\n<ul>\n  <li>Sent for approval: <b>${pass}</b></li>\n  <li>Flagged for review: <b>${exc}</b></li>\n  <li>Duplicates caught: <b>${dup}</b></li>\n</ul>\n<p>Flagged invoices and duplicates are in the Need Reviews folder and the Exceptions sheet.\nInvoices sent for approval are waiting in the Inbox folder.</p>\n`;\n\nreturn [{ json: { total, pass, exc, dup, html } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        80
+      ],
+      "id": "8e9484d2-39bc-4231-a1c2-a450c9ca3713",
+      "name": "Build Summary"
+    },
+    {
+      "parameters": {
+        "sendTo": "you@example.com",
+        "subject": "=Invoice batch summary: {{ $json.total }} processed, {{ $json.exc + $json.dup }} need review",
+        "message": "={{ $json.html }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1568,
+        80
+      ],
+      "id": "1badd89b-82c0-42f8-913a-8b2d854b603d",
+      "name": "Send Summary",
+      "webhookId": "d777a0b2-037d-48a4-9ec7-09e39602cd10",
+      "retryOnFail": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Split Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze document": {
+      "main": [
+        [
+          {
+            "node": "Parse Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Attachments": {
+      "main": [
+        [
+          {
+            "node": "Analyze document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Invoice": {
+      "main": [
+        [
+          {
+            "node": "Validate Checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Checks": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Build Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upload file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload file": {
+      "main": [
+        [
+          {
+            "node": "Build Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Vendors": {
+      "main": [
+        [
+          {
+            "node": "Get Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Invoices": {
+      "main": [
+        [
+          {
+            "node": "Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Record": {
+      "main": [
+        [
+          {
+            "node": "Get Vendors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Log Invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Exception",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Exception",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Exception",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Invoice": {
+      "main": [
+        [
+          {
+            "node": "Request approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Exception": {
+      "main": [
+        [
+          {
+            "node": "Move to reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Audit": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request approval": {
+      "main": [
+        [
+          {
+            "node": "Log Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Exception": {
+      "main": [
+        [
+          {
+            "node": "Log Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Move to reviews": {
+      "main": [
+        [
+          {
+            "node": "Alert Exception",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Summary": {
+      "main": [
+        [
+          {
+            "node": "Send Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "YOUR_ERROR_WORKFLOW_ID",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "tags": []
+}

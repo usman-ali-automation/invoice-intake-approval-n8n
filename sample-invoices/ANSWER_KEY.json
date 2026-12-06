@@ -1,0 +1,92 @@
+{
+  "01_clean_northwind.pdf": {
+    "vendor": "Northwind Supplies",
+    "invoice_number": "INV-1001",
+    "date": "2026-11-02",
+    "due": "2026-12-02",
+    "subtotal": 687.2,
+    "tax": 56.69,
+    "total": 743.89,
+    "expected_outcome": "Clean \u2192 approval"
+  },
+  "02_clean_acme.pdf": {
+    "vendor": "Acme Office Co",
+    "invoice_number": "AC-20457",
+    "date": "2026-11-10",
+    "due": "2026-12-10",
+    "subtotal": 1277.98,
+    "tax": 89.46,
+    "total": 1367.44,
+    "expected_outcome": "Clean \u2192 approval"
+  },
+  "03_clean_bluepeak.pdf": {
+    "vendor": "Bluepeak Logistics",
+    "invoice_number": "BP-7788",
+    "date": "2026-11-15",
+    "due": "2026-12-15",
+    "subtotal": 798.6,
+    "tax": 0.0,
+    "total": 798.6,
+    "expected_outcome": "Clean \u2192 approval"
+  },
+  "04_DUPLICATE_of_01.pdf": {
+    "vendor": "Northwind Supplies",
+    "invoice_number": "INV-1001",
+    "date": "2026-11-02",
+    "due": "2026-12-02",
+    "subtotal": 687.2,
+    "tax": 56.69,
+    "total": 743.89,
+    "expected_outcome": "Duplicate branch (same vendor+number+total as 01)"
+  },
+  "05_WRONG_MATH.pdf": {
+    "vendor": "Northwind Supplies",
+    "invoice_number": "INV-1002",
+    "date": "2026-11-20",
+    "due": "2026-12-20",
+    "subtotal": 419.2,
+    "tax": 34.58,
+    "total": 612.0,
+    "expected_outcome": "Exception: totals don't add up (printed total 612.00)"
+  },
+  "06_UNKNOWN_VENDOR.pdf": {
+    "vendor": "Zenith Cleaning Services",
+    "invoice_number": "ZC-0093",
+    "date": "2026-11-18",
+    "due": "2026-12-18",
+    "subtotal": 720.0,
+    "tax": 0.0,
+    "total": 720.0,
+    "expected_outcome": "Exception: unknown vendor (not in Vendors sheet)"
+  },
+  "07_MISSING_INVOICE_NUMBER.pdf": {
+    "vendor": "Acme Office Co",
+    "invoice_number": null,
+    "date": "2026-11-22",
+    "due": "2026-12-22",
+    "subtotal": 269.7,
+    "tax": 18.88,
+    "total": 288.58,
+    "expected_outcome": "Exception: missing invoice number"
+  },
+  "08_MULTIPAGE.pdf": {
+    "vendor": "Bluepeak Logistics",
+    "invoice_number": "BP-7790",
+    "date": "2026-11-25",
+    "due": "2026-12-25",
+    "subtotal": 3427.5,
+    "tax": 0.0,
+    "total": 3427.5,
+    "expected_outcome": "Clean \u2192 approval (tests 2-page extraction)"
+  },
+  "09_SCANNED_PHOTO_of_02.jpg": {
+    "vendor": "Acme Office Co",
+    "invoice_number": "AC-20457",
+    "date": "2026-11-10",
+    "due": "2026-12-10",
+    "subtotal": 1277.98,
+    "tax": 89.46,
+    "total": 1367.44,
+    "expected_outcome": "Tests extraction from a skewed, noisy image. Same invoice as 02, so after 02 is logged it should hit the Duplicate branch."
+  }
+}

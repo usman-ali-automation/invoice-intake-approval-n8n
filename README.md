@@ -96,7 +96,7 @@ To test, email the files from `sample-invoices/` to the inbox with the word "inv
 ## Built with
 
 n8n, Google Gemini, Gmail, Google Sheets, Google Drive, and JavaScript code steps.
-
+Demo video: https://lnkd.in/p/eaU_p5pQ
 
 ## License
 
